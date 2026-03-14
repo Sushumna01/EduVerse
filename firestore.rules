@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helpers ─────────────────────────────────────────────
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    // Read caller's own user doc to get role
+    // (Firestore rules can read other docs with get())
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(uid())).data.role;
+    }
+
+    function isStudent() { return isAuth() && userRole() == 'student'; }
+    function isTeacher() { return isAuth() && userRole() == 'teacher'; }
+
+    // ─── users ───────────────────────────────────────────────
+    // Any authenticated user can read profiles.
+    // Users can only write their own document.
+    match /users/{userId} {
+      allow read:  if isAuth();
+      allow create: if isAuth() && uid() == userId;
+      allow update: if isAuth() && uid() == userId;
+      allow delete: if false; // No user deletion through client
+    }
+
+    // ─── classrooms ──────────────────────────────────────────
+    // Any authenticated user can read classrooms.
+    // Only a teacher can create; only the owner teacher can update/delete.
+    match /classrooms/{classroomId} {
+      allow read:   if isAuth();
+      allow create: if isTeacher();
+      allow update: if isTeacher() && resource.data.teacherId == uid();
+      allow delete: if isTeacher() && resource.data.teacherId == uid();
+    }
+
+    // ─── enrollments ─────────────────────────────────────────
+    // Students write their own enrollment; teachers/students can read.
+    match /enrollments/{enrollId} {
+      allow read:   if isAuth();
+      allow create: if isStudent() && request.resource.data.studentId == uid();
+      allow update: if false;
+      allow delete: if isStudent() && resource.data.studentId == uid();
+    }
+
+    // ─── attendance ──────────────────────────────────────────
+    // Students can only write their own attendance docs.
+    // Teachers can read all attendance.
+    // The doc ID is deterministic: uid_date_classroomId — so there is no
+    // way for a student to forge someone else's record.
+    match /attendance/{docId} {
+      allow read:   if isAuth();
+      allow create: if isStudent()
+                      && request.resource.data.studentId == uid();
+      allow update: if false; // Only server (Admin SDK) may update
+      allow delete: if false;
+    }
+
+    // ─── syllabus ────────────────────────────────────────────
+    // Any authenticated user can read syllabus topics.
+    // Only the owner teacher may create/update/delete.
+    match /syllabus/{topicId} {
+      allow read:   if isAuth();
+      allow create: if isTeacher()
+                      && request.resource.data.teacherId == uid();
+      allow update: if isTeacher() && resource.data.teacherId == uid();
+      allow delete: if isTeacher() && resource.data.teacherId == uid();
+    }
+
+    // ─── exams ───────────────────────────────────────────────
+    // Any authenticated user can read exams.
+    // Only the owner teacher may create/delete.
+    match /exams/{examId} {
+      allow read:   if isAuth();
+      allow create: if isTeacher()
+                      && request.resource.data.teacherId == uid();
+      allow update: if isTeacher() && resource.data.teacherId == uid();
+      allow delete: if isTeacher() && resource.data.teacherId == uid();
+    }
+
+    // ─── messages ────────────────────────────────────────────
+    // Any authenticated user can read/write messages.
+    // Delete: only sender OR the classroom's teacher.
+    match /messages/{msgId} {
+      allow read:   if isAuth();
+      allow create: if isAuth()
+                      && request.resource.data.senderId == uid();
+      allow update: if false; // Messages are immutable once sent
+      allow delete: if isAuth() && (
+                      resource.data.senderId == uid()
+                      || (
+                        isTeacher() &&
+                        get(/databases/$(database)/documents/classrooms/$(resource.data.classroomId)).data.teacherId == uid()
+                      )
+                    );
+    }
+
+  }
+}
